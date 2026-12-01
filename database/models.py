@@ -248,9 +248,6 @@ class TeamSquad(Base):
     """Current team roster snapshot, scoped to a league and season."""
 
     __tablename__ = "team_squads"
-    __table_args__ = (
-        Index("ix_team_squads_scope", "league_id", "season", "team_id"),
-    )
 
     league_id = Column(Integer, primary_key=True)
     season = Column(Integer, primary_key=True)
