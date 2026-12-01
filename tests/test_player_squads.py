@@ -85,6 +85,38 @@ class PlayerSquadTests(unittest.TestCase):
         self.assertIsNotNone(new_statistics)
         self.assertIsNone(new_statistics.goals_total)
 
+
+    def test_empty_roster_does_not_clear_saved_roster(self):
+        self.session.add(models.Player(id=1, name="Joueur conservé"))
+        self.session.add(
+            models.TeamSquad(
+                league_id=61,
+                season=2026,
+                team_id=85,
+                player_id=1,
+            )
+        )
+        self.session.commit()
+
+        api_response = {
+            "response": [
+                {"team": {"id": 85, "name": "Club"}, "players": []}
+            ]
+        }
+        with patch.object(player_service.client, "get_squads", return_value=api_response):
+            with self.assertRaisesRegex(RuntimeError, "Aucun identifiant joueur valide"):
+                player_service._sync_team_squad(
+                    self.session, league_id=61, season=2026, team_id=85
+                )
+
+        active_ids = {
+            row.player_id
+            for row in self.session.query(models.TeamSquad).filter_by(
+                league_id=61, season=2026, team_id=85
+            )
+        }
+        self.assertEqual(active_ids, {1})
+
     def test_invalid_squad_response_does_not_clear_saved_roster(self):
         self.session.add(models.Player(id=1, name="Joueur conservé"))
         self.session.add(
