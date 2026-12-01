@@ -581,6 +581,10 @@ class ApiFootballClient:
             params["search"] = str(search)
         return self._get("/players", params)
 
+    def get_squads(self, team_id):
+        """Return the current squad for one team."""
+        return self._get("/players/squads", {"team": int(team_id)})
+
     def get_fixture_players(self, fixture_id):
         return self._get("/fixtures/players", {"fixture": int(fixture_id)})
 
