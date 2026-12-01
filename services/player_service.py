@@ -530,6 +530,25 @@ def load_teams(league_id: int, season: int) -> pd.DataFrame:
 
 def load_players(league_id: int, season: int, team_id: int | None = None) -> pd.DataFrame:
     where_team = "AND ps.team_id = :team_id" if team_id is not None else ""
+    where_current_squad = ""
+    if team_id is not None:
+        where_current_squad = """
+            AND (
+                NOT EXISTS (
+                    SELECT 1 FROM team_squads squad_scope
+                    WHERE squad_scope.league_id = :league_id
+                      AND squad_scope.season = :season
+                      AND squad_scope.team_id = :team_id
+                )
+                OR EXISTS (
+                    SELECT 1 FROM team_squads squad_member
+                    WHERE squad_member.league_id = :league_id
+                      AND squad_member.season = :season
+                      AND squad_member.team_id = :team_id
+                      AND squad_member.player_id = ps.player_id
+                )
+            )
+        """
     query = text(
         f"""
         SELECT
@@ -543,6 +562,7 @@ def load_players(league_id: int, season: int, team_id: int | None = None) -> pd.
         JOIN players p ON p.id = ps.player_id
         WHERE ps.league_id = :league_id AND ps.season = :season
         {where_team}
+        {where_current_squad}
         ORDER BY p.name, ps.team_name
         """
     )
