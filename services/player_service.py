@@ -570,6 +570,8 @@ def load_players(league_id: int, season: int, team_id: int | None = None) -> pd.
     if team_id is not None:
         params["team_id"] = int(team_id)
     try:
+        if team_id is not None:
+            models.TeamSquad.__table__.create(bind=engine, checkfirst=True)
         frame = pd.read_sql(query, engine, params=params)
         return frame.rename(
             columns={
