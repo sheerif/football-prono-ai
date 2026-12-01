@@ -294,6 +294,17 @@ def _sync_team_squad(
             "l'effectif enregistré est conservé."
         )
 
+    roster_by_id = {}
+    for player_data in roster:
+        player_id = _as_int((player_data or {}).get("id"))
+        if player_id is not None:
+            roster_by_id[player_id] = player_data
+    if not roster_by_id:
+        raise RuntimeError(
+            f"Aucun identifiant joueur valide pour l'équipe {team_id}; "
+            "l'effectif enregistré est conservé."
+        )
+
     now = _utc_now()
     league = session.get(models.League, int(league_id))
     team_name = team.get("name")
@@ -308,10 +319,7 @@ def _sync_team_squad(
             team_id=int(team_id),
         ).delete(synchronize_session=False)
 
-        for player_data in roster:
-            player_id = _as_int((player_data or {}).get("id"))
-            if player_id is None or player_id in player_ids:
-                continue
+        for player_id, player_data in roster_by_id.items():
             player_ids.add(player_id)
             _upsert_player(session, {"player": player_data, "statistics": []}, now)
 
