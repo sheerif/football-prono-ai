@@ -261,6 +261,97 @@ def sync_players(
                 logging.warning("Unable to release remote season-player lease %s", key, exc_info=True)
 
 
+
+def _sync_team_squad(
+    session,
+    league_id: int,
+    season: int,
+    team_id: int,
+) -> int:
+    """Replace one current-squad snapshot without deleting player statistics."""
+    response = client.get_squads(team_id)
+    error = _api_error(response)
+    if error:
+        raise RuntimeError(error)
+
+    items = response.get("response")
+    if not isinstance(items, list) or len(items) != 1:
+        raise RuntimeError(
+            f"Effectif API-Football invalide pour l'équipe {team_id}; "
+            "l'effectif enregistré est conservé."
+        )
+    payload = items[0] or {}
+    team = payload.get("team") or {}
+    if _as_int(team.get("id")) != int(team_id):
+        raise RuntimeError(
+            f"Équipe inattendue dans la réponse d'effectif ({team.get('id')}); "
+            "l'effectif enregistré est conservé."
+        )
+    roster = payload.get("players")
+    if not isinstance(roster, list):
+        raise RuntimeError(
+            "Liste des joueurs absente de la réponse API; "
+            "l'effectif enregistré est conservé."
+        )
+
+    now = _utc_now()
+    league = session.get(models.League, int(league_id))
+    team_name = team.get("name")
+    team_logo = team.get("logo")
+    player_ids = set()
+
+    try:
+        # Only replace the roster after the API response has been validated.
+        session.query(models.TeamSquad).filter_by(
+            league_id=int(league_id),
+            season=int(season),
+            team_id=int(team_id),
+        ).delete(synchronize_session=False)
+
+        for player_data in roster:
+            player_id = _as_int((player_data or {}).get("id"))
+            if player_id is None or player_id in player_ids:
+                continue
+            player_ids.add(player_id)
+            _upsert_player(session, {"player": player_data, "statistics": []}, now)
+
+            statistic = session.get(
+                models.PlayerStatistic,
+                (player_id, int(league_id), int(season), int(team_id)),
+            )
+            if statistic is None:
+                session.add(
+                    models.PlayerStatistic(
+                        player_id=player_id,
+                        league_id=int(league_id),
+                        season=int(season),
+                        team_id=int(team_id),
+                        team_name=team_name,
+                        team_logo=team_logo,
+                        league_name=league.name if league else None,
+                    )
+                )
+            else:
+                statistic.team_name = team_name or statistic.team_name
+                statistic.team_logo = team_logo or statistic.team_logo
+
+            session.add(
+                models.TeamSquad(
+                    league_id=int(league_id),
+                    season=int(season),
+                    team_id=int(team_id),
+                    player_id=player_id,
+                    updated_at=now,
+                )
+            )
+
+        session.commit()
+        return len(player_ids)
+    except Exception:
+        session.rollback()
+        raise
+
+
 def _sync_players_unleased(
     league_id: int,
     season: int,
@@ -316,6 +407,13 @@ def _sync_players_unleased(
             if page <= total_pages:
                 time.sleep(0.35)
 
+        squad_players = None
+        # The squads endpoint represents today's roster, not historical seasons.
+        if team_id is not None and int(season) >= _utc_now().year:
+            squad_players = _sync_team_squad(
+                session, league_id, season, team_id
+            )
+
         truncated = total_pages > max_pages
         if progress_callback:
             progress_callback(
@@ -329,6 +427,7 @@ def _sync_players_unleased(
             "pages": pages,
             "total_pages": total_pages,
             "truncated": truncated,
+            "squad_players": squad_players,
         }
     except Exception:
         session.rollback()
