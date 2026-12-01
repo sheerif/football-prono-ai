@@ -115,7 +115,7 @@ class GitBackupTests(unittest.TestCase):
                 "commit_sha": "old-commit",
                 "tree_sha": "old-tree",
                 "blob_sha": "old-blob",
-                "committed_at": "2026-11-14T10:00:00Z",
+                "committed_at": datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ"),
             }
 
             def backup_head(*_args):
@@ -139,7 +139,7 @@ class GitBackupTests(unittest.TestCase):
                 patch.object(git_backup, "_request", side_effect=request),
                 patch.object(git_backup, "_backup_head", side_effect=backup_head),
             ):
-                result = git_backup.backup_to_github(database_engine=database_engine)
+                result = git_backup.backup_to_github(database_engine=database_engine, force=True)
             database_engine.dispose()
 
         self.assertEqual(result["status"], "uploaded")
