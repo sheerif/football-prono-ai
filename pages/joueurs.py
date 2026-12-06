@@ -481,7 +481,12 @@ def _render_sync(
                         f"{result['profiles']} profils et {result['statistics']} lignes de "
                         f"statistiques enregistrés ({result['pages']} page(s) API)."
                     )
-                if result["profiles"] > 0:
+                    if result.get("squad_players") is not None:
+                        st.caption(
+                            f"Effectif actuel vérifié : {result['squad_players']} joueur(s). "
+                            "Les statistiques historiques des joueurs partis sont conservées."
+                        )
+                if result["profiles"] > 0 or result.get("squad_players") is not None:
                     st.rerun()
             except Exception as exc:
                 st.error(f"Synchronisation impossible : {exc}")

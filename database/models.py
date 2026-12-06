@@ -244,6 +244,18 @@ class PlayerStatistic(Base):
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
 
 
+class TeamSquad(Base):
+    """Current team roster snapshot, scoped to a league and season."""
+
+    __tablename__ = "team_squads"
+
+    league_id = Column(Integer, primary_key=True)
+    season = Column(Integer, primary_key=True)
+    team_id = Column(Integer, primary_key=True)
+    player_id = Column(Integer, ForeignKey("players.id"), primary_key=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
 class FixtureLineup(Base):
     __tablename__ = "fixture_lineups"
     fixture_id = Column(Integer, primary_key=True)
