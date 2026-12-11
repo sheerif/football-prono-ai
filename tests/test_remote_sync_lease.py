@@ -12,6 +12,7 @@ class FakeGitHubContents:
         self.records = {}
         self.next_sha = 0
         self.conflict_next_write = False
+        self.http_500_next_write = False
         self.branch_exists = True
         self.branch_initialized = False
         self.tree_payload = None
@@ -63,6 +64,9 @@ class FakeGitHubContents:
                 "encoding": "base64",
             }
         if method == "PUT":
+            if self.http_500_next_write:
+                self.http_500_next_write = False
+                raise RuntimeError("GitHub API (500) : transient server error")
             if self.conflict_next_write:
                 self.conflict_next_write = False
                 raise RuntimeError("GitHub API (422) : sha conflict")
@@ -98,8 +102,11 @@ class RemoteSyncLeaseTests(unittest.TestCase):
         self.repository_setting.start()
         self.branch = patch.object(remote_sync_lease, "_branch", return_value="sync-coordination")
         self.branch.start()
+        self.sleep = patch.object(remote_sync_lease.time, "sleep")
+        self.sleep.start()
 
     def tearDown(self):
+        self.sleep.stop()
         self.branch.stop()
         self.repository_setting.stop()
         self.backup_token.stop()
@@ -136,9 +143,22 @@ class RemoteSyncLeaseTests(unittest.TestCase):
         self.assertTrue(remote_sync_lease.claim("full-sync:exhaustive", "new-worker"))
         self.assertEqual(self.github.records[path]["record"]["owner"], "new-worker")
 
-    def test_content_api_conflict_is_safe_contention(self):
+    def test_claim_retries_branch_cas_conflict(self):
         self.github.conflict_next_write = True
-        self.assertFalse(remote_sync_lease.claim("full-sync:exhaustive", "worker-1"))
+        self.assertTrue(remote_sync_lease.claim("full-sync:exhaustive", "worker-1"))
+
+    def test_renew_retries_branch_cas_conflict_without_losing_ownership(self):
+        self.assertTrue(remote_sync_lease.claim("full-sync:exhaustive", "worker-1"))
+        self.github.conflict_next_write = True
+        self.assertTrue(remote_sync_lease.renew("full-sync:exhaustive", "worker-1"))
+        self.assertEqual(
+            self.github.records[remote_sync_lease._path("full-sync:exhaustive")]["record"]["owner"],
+            "worker-1",
+        )
+
+    def test_claim_retries_transient_github_500(self):
+        self.github.http_500_next_write = True
+        self.assertTrue(remote_sync_lease.claim("full-sync:exhaustive", "worker-1"))
 
     def test_missing_token_fails_closed(self):
         with patch.object(remote_sync_lease.git_backup, "_backup_token", return_value=""):
