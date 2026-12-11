@@ -2,8 +2,10 @@
 
 SQLite download claims remain useful within one database, but Cloud and Actions
 use separate local SQLite files. This module arbitrates exhaustive sync through
-a compare-and-swap GitHub Contents update on a dedicated coordination branch.
-It deliberately fails closed when remote coordination cannot be verified.
+compare-and-swap updates on a dedicated coordination branch. Concurrent writes
+to other lease files still advance that branch, so CAS conflicts are retried
+after re-reading the target lease. Transient GitHub failures are retried briefly.
+Coordination remains fail-closed when ownership cannot be verified.
 """
 from __future__ import annotations
 
@@ -12,6 +14,7 @@ import datetime
 import hashlib
 import json
 import threading
+import time
 from urllib.parse import quote
 
 from services import git_backup
@@ -19,6 +22,7 @@ from services import git_backup
 DEFAULT_BRANCH = "sync-coordination"
 LEASE_PATH_PREFIX = "sync-locks"
 LEASE_SECONDS = 900
+REQUEST_ATTEMPTS = 3
 _branch_lock = threading.Lock()
 _branch_ready: set[tuple[str, str]] = set()
 
@@ -55,6 +59,20 @@ def _is_http_error(exc: Exception, code: int) -> bool:
     return f"({code})" in str(exc)
 
 
+def _request(method: str, endpoint: str, token: str, payload: dict | None = None):
+    """Retry transient GitHub API failures; never retry authorization or CAS errors."""
+    for attempt in range(REQUEST_ATTEMPTS):
+        try:
+            return git_backup._request(method, endpoint, token, payload)
+        except RuntimeError as exc:
+            retryable = any(
+                _is_http_error(exc, code) for code in (429, 500, 502, 503, 504)
+            )
+            if not retryable or attempt == REQUEST_ATTEMPTS - 1:
+                raise
+            time.sleep(0.2 * (attempt + 1))
+
+
 def _ensure_branch(repository: str, branch: str, token: str) -> None:
     identity = (repository, branch)
     with _branch_lock:
@@ -62,7 +80,7 @@ def _ensure_branch(repository: str, branch: str, token: str) -> None:
             return
         root = f"/repos/{repository}"
         try:
-            git_backup._request(
+            _request(
                 "GET", f"{root}/git/ref/heads/{quote(branch, safe='')}", token
             )
             _branch_ready.add(identity)
@@ -71,11 +89,8 @@ def _ensure_branch(repository: str, branch: str, token: str) -> None:
             if not _is_http_error(exc, 404):
                 raise
 
-        # GitHub rejects an empty tree ("Invalid tree info"). Create a
-        # minimal marker blob/tree, then an orphan commit with no parents so
-        # this branch still does not inherit the application's backup history.
-        marker = b"Remote synchronization lease coordination branch.\\n"
-        marker_blob = git_backup._request(
+        marker = b"Remote synchronization lease coordination branch.\n"
+        marker_blob = _request(
             "POST",
             f"{root}/git/blobs",
             token,
@@ -84,7 +99,7 @@ def _ensure_branch(repository: str, branch: str, token: str) -> None:
                 "encoding": "base64",
             },
         )
-        coordination_tree = git_backup._request(
+        coordination_tree = _request(
             "POST",
             f"{root}/git/trees",
             token,
@@ -99,7 +114,7 @@ def _ensure_branch(repository: str, branch: str, token: str) -> None:
                 ]
             },
         )
-        empty_commit = git_backup._request(
+        empty_commit = _request(
             "POST",
             f"{root}/git/commits",
             token,
@@ -110,17 +125,16 @@ def _ensure_branch(repository: str, branch: str, token: str) -> None:
             },
         )
         try:
-            git_backup._request(
+            _request(
                 "POST",
                 f"{root}/git/refs",
                 token,
                 {"ref": f"refs/heads/{branch}", "sha": empty_commit["sha"]},
             )
         except RuntimeError as exc:
-            # A competing initializer may have created the branch after GET.
             if not _is_http_error(exc, 422):
                 raise
-            git_backup._request(
+            _request(
                 "GET", f"{root}/git/ref/heads/{quote(branch, safe='')}", token
             )
         _branch_ready.add(identity)
@@ -135,7 +149,7 @@ def _read_lock(repository: str, branch: str, path: str, token: str):
     root = f"/repos/{repository}"
     endpoint = f"{root}/contents/{quote(path, safe='/')}?ref={quote(branch, safe='')}"
     try:
-        response = git_backup._request("GET", endpoint, token)
+        response = _request("GET", endpoint, token)
     except RuntimeError as exc:
         if _is_http_error(exc, 404):
             return None, None
@@ -168,16 +182,26 @@ def _write_lock(
     if sha:
         payload["sha"] = sha
     try:
-        git_backup._request(
+        _request(
             "PUT", f"{root}/contents/{quote(path, safe='/')}", token, payload
         )
         return True
     except RuntimeError as exc:
-        # Contents API writes are CAS using the existing blob SHA. Conflicts
-        # mean another contender changed the lease; never overwrite it.
         if _is_http_error(exc, 409) or _is_http_error(exc, 422):
             return False
         raise
+
+
+def _lease_is_active(record: dict | None, now: datetime.datetime) -> bool:
+    if not record:
+        return False
+    try:
+        expiry = datetime.datetime.fromisoformat(str(record["lease_until"]))
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=datetime.UTC)
+        return expiry > now
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def claim(
@@ -186,37 +210,31 @@ def claim(
     *,
     lease_seconds: int = LEASE_SECONDS,
 ) -> bool:
-    """Acquire or take over an expired lease with a compare-and-swap write."""
+    """Acquire or take over an expired lease using bounded CAS retries."""
     repository, token = _repo_token()
     branch = _branch()
     _ensure_branch(repository, branch, token)
     path = _path(resource_key)
-    now = _now()
-    existing, sha = _read_lock(repository, branch, path, token)
-    if existing:
-        if existing.get("owner") == str(owner):
-            pass
-        else:
-            try:
-                expiry = datetime.datetime.fromisoformat(
-                    str(existing["lease_until"])
-                )
-                if expiry.tzinfo is None:
-                    expiry = expiry.replace(tzinfo=datetime.UTC)
-                if expiry > now:
-                    return False
-            except (KeyError, TypeError, ValueError):
-                # Corrupt or incomplete leases are treated as expired but
-                # overwritten only through the SHA compare-and-swap.
-                pass
-    record = {
-        "resource_key": str(resource_key),
-        "owner": str(owner),
-        "claimed_at": now.isoformat(),
-        "lease_until": (now + datetime.timedelta(seconds=max(1, int(lease_seconds)))).isoformat(),
-        "updated_at": now.isoformat(),
-    }
-    return _write_lock(repository, branch, path, token, record, sha)
+    for attempt in range(REQUEST_ATTEMPTS):
+        now = _now()
+        existing, sha = _read_lock(repository, branch, path, token)
+        if existing and existing.get("owner") != str(owner):
+            if _lease_is_active(existing, now):
+                return False
+        record = {
+            "resource_key": str(resource_key),
+            "owner": str(owner),
+            "claimed_at": now.isoformat(),
+            "lease_until": (
+                now + datetime.timedelta(seconds=max(1, int(lease_seconds)))
+            ).isoformat(),
+            "updated_at": now.isoformat(),
+        }
+        if _write_lock(repository, branch, path, token, record, sha):
+            return True
+        if attempt < REQUEST_ATTEMPTS - 1:
+            time.sleep(0.05 * (attempt + 1))
+    return False
 
 
 def renew(
@@ -230,24 +248,23 @@ def renew(
     branch = _branch()
     _ensure_branch(repository, branch, token)
     path = _path(resource_key)
-    now = _now()
-    existing, sha = _read_lock(repository, branch, path, token)
-    if not existing or not sha or existing.get("owner") != str(owner):
-        return False
-    try:
-        expiry = datetime.datetime.fromisoformat(str(existing["lease_until"]))
-        if expiry.tzinfo is None:
-            expiry = expiry.replace(tzinfo=datetime.UTC)
-    except (KeyError, TypeError, ValueError):
-        return False
-    if expiry <= now:
-        return False
-    record = dict(existing)
-    record["lease_until"] = (
-        now + datetime.timedelta(seconds=max(1, int(lease_seconds)))
-    ).isoformat()
-    record["updated_at"] = now.isoformat()
-    return _write_lock(repository, branch, path, token, record, sha)
+    for attempt in range(REQUEST_ATTEMPTS):
+        now = _now()
+        existing, sha = _read_lock(repository, branch, path, token)
+        if not existing or not sha or existing.get("owner") != str(owner):
+            return False
+        if not _lease_is_active(existing, now):
+            return False
+        record = dict(existing)
+        record["lease_until"] = (
+            now + datetime.timedelta(seconds=max(1, int(lease_seconds)))
+        ).isoformat()
+        record["updated_at"] = now.isoformat()
+        if _write_lock(repository, branch, path, token, record, sha):
+            return True
+        if attempt < REQUEST_ATTEMPTS - 1:
+            time.sleep(0.05 * (attempt + 1))
+    return False
 
 
 def release(resource_key: str, owner: str) -> bool:
@@ -256,21 +273,24 @@ def release(resource_key: str, owner: str) -> bool:
     branch = _branch()
     _ensure_branch(repository, branch, token)
     path = _path(resource_key)
-    existing, sha = _read_lock(repository, branch, path, token)
-    if not existing or not sha or existing.get("owner") != str(owner):
-        return False
     root = f"/repos/{repository}"
-    payload = {
-        "message": "Release remote full-sync lease",
-        "sha": sha,
-        "branch": branch,
-    }
-    try:
-        git_backup._request(
-            "DELETE", f"{root}/contents/{quote(path, safe='/')}", token, payload
-        )
-        return True
-    except RuntimeError as exc:
-        if _is_http_error(exc, 409) or _is_http_error(exc, 422):
+    for attempt in range(REQUEST_ATTEMPTS):
+        existing, sha = _read_lock(repository, branch, path, token)
+        if not existing or not sha or existing.get("owner") != str(owner):
             return False
-        raise
+        payload = {
+            "message": "Release remote full-sync lease",
+            "sha": sha,
+            "branch": branch,
+        }
+        try:
+            _request(
+                "DELETE", f"{root}/contents/{quote(path, safe='/')}", token, payload
+            )
+            return True
+        except RuntimeError as exc:
+            if not (_is_http_error(exc, 409) or _is_http_error(exc, 422)):
+                raise
+            if attempt < REQUEST_ATTEMPTS - 1:
+                time.sleep(0.05 * (attempt + 1))
+    return False
