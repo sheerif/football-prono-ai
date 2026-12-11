@@ -89,7 +89,7 @@ def _ensure_branch(repository: str, branch: str, token: str) -> None:
             if not _is_http_error(exc, 404):
                 raise
 
-        marker = b"Remote synchronization lease coordination branch.\\n"
+        marker = b"Remote synchronization lease coordination branch.\n"
         marker_blob = _request(
             "POST",
             f"{root}/git/blobs",
@@ -175,7 +175,7 @@ def _write_lock(
     payload = {
         "message": "Update remote full-sync lease",
         "content": base64.b64encode(
-            (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\\n").encode()
+            (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
         ).decode("ascii"),
         "branch": branch,
     }
