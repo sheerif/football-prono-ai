@@ -28,7 +28,7 @@ class FakeGitHubContents:
             return {"ref": "refs/heads/sync-coordination"}
         if endpoint.endswith("/git/blobs") and method == "POST":
             marker = base64.b64decode(payload["content"])
-            if marker != b"Remote synchronization lease coordination branch.\\n":
+            if marker != b"Remote synchronization lease coordination branch.\n":
                 raise AssertionError(f"Unexpected coordination marker: {marker!r}")
             return {"sha": "coordination-marker-blob-sha"}
         if endpoint.endswith("/git/trees") and method == "POST":
