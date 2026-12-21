@@ -1,0 +1,1 @@
+{"allocations":{"12b17506b62c4cf2b3d3afdc4a3bd8fc":{"amount":25,"created_at":"2026-12-21T00:03:18.028468+00:00","owner":"runtime:streamlit","priority_class":"urgent","remaining":25}},"available":7475,"daily_limit":7500,"known":true,"lowest_observed_remaining":7500,"quota_day":"2026-12-21","reserve":1125,"schema_version":1,"updated_at":"2026-12-21T00:03:18.028468+00:00"}
