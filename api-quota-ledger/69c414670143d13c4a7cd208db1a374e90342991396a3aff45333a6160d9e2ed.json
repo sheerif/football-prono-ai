@@ -1,0 +1,1 @@
+{"allocations":{"0e0aa5cf470d4349ac576f4f7c4f5675":{"amount":25,"created_at":"2026-12-26T03:06:38.060355+00:00","owner":"actions:51887999897:sync:1","priority_class":"normal","remaining":25}},"available":7475,"daily_limit":7500,"known":true,"lowest_observed_remaining":7500,"quota_day":"2026-12-26","reserve":1125,"schema_version":1,"updated_at":"2026-12-26T03:06:38.060355+00:00"}
